@@ -393,59 +393,77 @@ def _faceted_editor(**kwargs):
 class TestFacetChain:
     """Per-variable facet selector chain."""
 
+    def test_chain_only_relevant_facets(self):
+        """Rows only show the dropdowns their variable actually uses."""
+        editor = _faceted_editor()
+        editor.add_subplot("bias_ridge")
+        w = editor._subplots[0]["primary"]
+        # No group/scale tokens: no group/scale dropdowns.
+        assert list(w["chain"]) == ["model", "metric"]
+        assert w["chain"]["model"].value == "ridge"  # synced from the name
+
     def test_chain_built_per_row(self):
         editor = _faceted_editor()
         editor.add_subplot()
         widgets = editor._subplots[0]["primary"]
+        # First unused variable is lai_deviation: group + metric only.
         assert widgets.get("chain")
-        assert list(widgets["chain"]) == [
-            "group",
-            "scale",
-            "model",
-            "metric",
-            "other",
-        ]
+        assert list(widgets["chain"]) == ["group", "metric"]
 
     def test_resolve_on_single_match(self):
         editor = _faceted_editor()
-        editor.add_subplot("bias_linear")
+        editor.add_subplot("lai_deviation")
         w = editor._subplots[0]["primary"]
-        assert w["chain"]["model"].value == "linear"  # synced from the name
-        # Free picks: ignore the synced values, choose group + scale only.
-        w["chain"]["model"].value = "All"
+        assert list(w["chain"]) == ["group", "metric"]
+        assert w["chain"]["group"].value == "lai"  # synced from the name
+        # Free picks: narrow by group first, then metric.
         w["chain"]["metric"].value = "All"
         w["chain"]["group"].value = "lai"
         # Two candidates (lai_deviation, rho_bias_lai_year): stays unchanged.
-        assert w["name"].value == "bias_linear"
-        w["chain"]["scale"].value = "year"
-        # Exactly one left: the row applies it.
+        assert w["name"].value == "lai_deviation"
+        w["chain"]["metric"].value = "rho"
+        # Exactly one left: the row applies it and the chain's scope grows
+        # to the facets the new variable carries (scale included).
         assert w["name"].value == "rho_bias_lai_year"
         assert "rho_bias_lai_year" in w["chain_status"].object
+        assert list(w["chain"]) == ["group", "scale", "metric"]
+        assert w["chain"]["group"].value == "lai"
+        assert w["chain"]["scale"].value == "year"
+        # Synced from the new name: its first leftover token (sorted).
+        assert w["chain"]["metric"].value == "bias"
+        assert w["_picker"].width == 3 * 124 + 6
 
     def test_model_only_pick_resolves(self):
         editor = _faceted_editor()
         editor.add_subplot("bias_linear")
         w = editor._subplots[0]["primary"]
+        assert list(w["chain"]) == ["model", "metric"]  # no group/scale
         w["chain"]["metric"].value = "All"
         w["chain"]["model"].value = "tree"
         assert w["name"].value == "prediction_tree"
+        # The new variable's metric token is synced into the selector.
+        assert w["chain"]["metric"].value == "prediction"
 
     def test_no_match_keeps_name(self):
         editor = _faceted_editor()
         editor.add_subplot("bias_linear")
         w = editor._subplots[0]["primary"]
-        w["chain"]["group"].value = "swvl1"
-        w["chain"]["scale"].value = "year"
-        w["chain"]["metric"].value = "rho"
+        # linear + deviation never occurs in the columns.
+        w["chain"]["metric"].value = "deviation"
         assert w["name"].value == "bias_linear"
         assert "No variable matches" in w["chain_status"].object
 
     def test_other_facet_selects_unbound(self):
         editor = _faceted_editor()
-        editor.add_subplot("bias_linear")
+        editor.from_var_specs([{"name": "backscatter40"}])
         w = editor._subplots[0]["primary"]
-        w["chain"]["other"].value = "backscatter40"
-        assert w["name"].value == "backscatter40"
+        # Outside the scheme: the Other picker only.
+        assert list(w["chain"]) == ["other"]
+        assert w["chain"]["other"].value == "backscatter40"
+        # Resetting the sole picker falls back to a bound variable.
+        w["chain"]["other"].value = "All"
+        assert w["name"].value == "lai_deviation"
+        assert list(w["chain"]) == ["group", "metric"]
 
     def test_spec_import_reconstructs_chain(self):
         editor = _faceted_editor()

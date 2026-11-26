@@ -112,6 +112,31 @@ class VarSpecEditor(param.Parameterized):
             facets.append(_OTHER_FACET)
         return facets
 
+    def _chain_facets_for(self, name: str | None) -> list[str]:
+        """Facets a single variable actually carries.
+
+        A row only shows the dropdowns its variable uses: ``bias_ridge``
+        gets ``model`` + ``metric`` but no ``group``/``scale`` selectors.
+        Names outside the scheme get the ``Other`` picker only; pending
+        (unset/unknown) names get the full facet set so the row can be
+        steered towards any variable.
+        """
+        schema = self.facet_schema
+        if schema is None:
+            return []
+        if name is None or name not in schema.names:
+            return self._chain_facets()
+        if name in schema.unbound_names():
+            return [_OTHER_FACET]
+        binding = schema.binding.get(name, {})
+        facets = [
+            f
+            for f in self._chain_facets()
+            if f in binding
+            or (f == "metric" and bool(schema.metric_tokens.get(name)))
+        ]
+        return facets or self._chain_facets()
+
     def _create_chain_widgets(self, widgets: dict) -> None:
         """Build the per-variable facet selector chain into ``widgets``."""
         schema = self.facet_schema
@@ -122,7 +147,7 @@ class VarSpecEditor(param.Parameterized):
             width=210,
             margin=(2, 5),
         )
-        for facet in self._chain_facets():
+        for facet in self._chain_facets_for(widgets["name"].value):
             if facet == _OTHER_FACET:
                 options = ["All"] + list(schema.unbound_names())
             else:
@@ -160,6 +185,12 @@ class VarSpecEditor(param.Parameterized):
             return
         chain = widgets["chain"]
         if chain[_OTHER_FACET].value == "All":
+            if list(chain) == [_OTHER_FACET]:
+                # Sole selector reset: no bound facet is left to resolve
+                # with — fall back to the first bound variable instead of
+                # leaving the row with nothing to pick.
+                self._set_first_bound_name(widgets)
+                return
             self._resolve_chain(widgets)
             return
         widgets["_chain_busy"] = True
@@ -170,6 +201,14 @@ class VarSpecEditor(param.Parameterized):
         finally:
             widgets["_chain_busy"] = False
         self._resolve_chain(widgets)
+
+    def _set_first_bound_name(self, widgets: dict) -> None:
+        """Move the row to its first variable covered by the facet scheme."""
+        schema = self.facet_schema
+        for candidate in schema.names:
+            if candidate not in schema.unbound_names():
+                widgets["name"].value = candidate
+                return
 
     def _set_chain_status(self, widgets: dict, text: str) -> None:
         widgets.get("chain_status").object = text
@@ -232,14 +271,26 @@ class VarSpecEditor(param.Parameterized):
         if metric_selector is not None and metric and metric[0] in metric_selector.options:
             metric_selector.value = metric[0]
 
-    def _rebuild_chain_widgets(self, widgets: dict) -> None:
-        """Recreate a row's chain for a (new) facet schema, if active."""
-        if not self._chain_active():
-            widgets.pop("chain", None)
-            widgets.pop("chain_status", None)
+    def _resync_chain(self, widgets: dict) -> None:
+        """Align the row's chain selectors with its variable name.
+
+        Rebuilds the selector set when the name's relevant facets change,
+        so a variable never shows dropdowns it does not use.
+        """
+        if not widgets.get("chain") or not self._chain_active():
             return
-        self._create_chain_widgets(widgets)
-        self._sync_chain_from_name(widgets)
+        needed = self._chain_facets_for(widgets["name"].value)
+        picker = widgets.get("_picker")
+        if list(widgets["chain"]) != needed:
+            self._create_chain_widgets(widgets)
+            if picker is not None:
+                picker.objects = self._selector_objects(widgets)
+                picker.width = len(widgets["chain"]) * 124 + 6
+        widgets["_chain_busy"] = True
+        try:
+            self._sync_chain_from_name(widgets)
+        finally:
+            widgets["_chain_busy"] = False
 
     def _get_next_color(self, used_colors: set) -> str:
         """Get the next unused color from the palette."""
@@ -301,24 +352,23 @@ class VarSpecEditor(param.Parameterized):
             widgets["compute_corr"] = pn.widgets.Checkbox(label="Correlation", value=False)
             widgets["remove_btn"] = pn.widgets.Button(label="Remove", color="danger", width=60)
 
-        if self._chain_active():
-            self._create_chain_widgets(widgets)
+        self._refresh_picker(widgets)
 
         for key, widget in widgets.items():
             if hasattr(widget, "param") and hasattr(widget.param, "value"):
                 widget.param.watch(self._on_widget_change, "value")
 
         # Keep the legend label in sync with the selected variable so the legend
-        # updates when the variable dropdown is changed.
-        def on_name_change(event, label_widget=widgets["label"]):
+        # updates when the variable dropdown is changed. A changed name may
+        # also change the relevant facet set — drop dead dropdowns.
+        def on_name_change(event, label_widget=widgets["label"], ws=widgets):
             new_name = event.new
             if new_name:
                 label_widget.value = new_name.replace("_", " ").title()
+            self._resync_chain(ws)
 
         widgets["name"].param.watch(on_name_change, "value")
-
-        if widgets.get("chain") and widgets["name"].value:
-            self._sync_chain_from_name(widgets)
+        self._resync_chain(widgets)
 
         return widgets
 
@@ -385,6 +435,20 @@ class VarSpecEditor(param.Parameterized):
             active=[],
         )
 
+    def _selector_objects(self, widgets: dict) -> list:
+        """Panel objects of the row's variable picker (chain or dropdown)."""
+        chain = widgets.get("chain")
+        if chain:
+            return [
+                pn.Row(
+                    *chain.values(),
+                    margin=(0, 4),
+                    sizing_mode="stretch_width",
+                ),
+                widgets["chain_status"],
+            ]
+        return [widgets["name"]]
+
     def _variable_selector_column(self, widgets: dict) -> pn.Column:
         """The variable picker of a row: facet chain or the plain dropdown.
 
@@ -394,17 +458,29 @@ class VarSpecEditor(param.Parameterized):
         """
         chain = widgets.get("chain")
         if chain:
-            n = len(chain)
             return pn.Column(
-                pn.Row(
-                    *chain.values(),
-                    margin=(0, 4),
-                    sizing_mode="stretch_width",
-                ),
-                widgets["chain_status"],
-                width=n * 124 + 6,
+                *self._selector_objects(widgets),
+                width=len(chain) * 124 + 6,
             )
         return pn.Column(widgets["name"], width=160)
+
+    def _refresh_picker(self, widgets: dict) -> None:
+        """(Re)build the row's persistent picker column.
+
+        With a facet schema the picker shows one selector per facet the
+        row's variable carries (see ``_chain_facets_for``); without one it
+        shows the flat variable dropdown. The column is stored on the row
+        so it can be updated in place when the variable changes.
+        """
+        widgets.pop("_chain_busy", None)
+        if self._chain_active():
+            self._create_chain_widgets(widgets)
+            widgets["_picker"] = self._variable_selector_column(widgets)
+        else:
+            widgets.pop("chain", None)
+            widgets.pop("chain_status", None)
+            widgets["_picker"] = pn.Column(widgets["name"], width=160)
+        self._sync_chain_from_name(widgets)
 
     def _picker_meta_items(self, widgets, extra: list | None = None) -> list:
         """Non-selector widgets of a variable row: color, label, extras."""
@@ -423,7 +499,7 @@ class VarSpecEditor(param.Parameterized):
         facet), so the color/label extras move to a second line — this keeps
         the dropdowns from overlapping the color picker at any width.
         """
-        selector = self._variable_selector_column(widgets)
+        selector = widgets.get("_picker", self._variable_selector_column(widgets))
         meta = self._picker_meta_items(widgets, extra)
         if widgets.get("chain"):
             return pn.Column(
@@ -550,7 +626,7 @@ class VarSpecEditor(param.Parameterized):
                 if widgets["name"].value not in names:
                     widgets["name"].value = None
                 widgets["name"].options = list(names)
-                self._rebuild_chain_widgets(widgets)
+                self._refresh_picker(widgets)
 
     def add_subplot(self, primary_name: str | None = None) -> int:
         """Add a new subplot with a primary variable."""

@@ -575,9 +575,11 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
     # =============================================================================
 
     facet_vocab = config.facet_vocab
+    facet_strict = config.strict_facets
 
     map_facet_row = pn.Row(sizing_mode="stretch_width", visible=False)
     map_facet_selects: dict[str, pn.widgets.Select] = {}
+    _map_facet_filter_busy = False
     state["map_facet_schema"] = None
 
     gradient_select = pn.widgets.Select(
@@ -1173,7 +1175,9 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
         editor = state.get("var_spec_editor")
         if editor is not None:
             ts_names = get_timeseries_variables(config, split_dir)
-            ts_schema = FacetSchema(ts_names, facet_vocab) if facet_vocab else None
+            ts_schema = (
+                FacetSchema(ts_names, facet_vocab, strict=facet_strict)
+                if facet_vocab else None)
             editor.update_available_variables(ts_names, facet_schema=ts_schema)
 
         # Rebuild the facet filters for the new split's variable names.
@@ -1183,28 +1187,72 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
     # FACET FILTER ROW (map)
     # =============================================================================
 
-    def apply_map_facet_filters():
-        """Refilter the map variable list from the facet dropdowns."""
+    def _facet_relevant(schema, facet: str, names: list[str]) -> bool:
+        """True when the facet still differentiates the candidate names."""
+        if not names:
+            return False
+        if facet == "metric":
+            values = {t for name in names for t in schema.metric_tokens.get(name, [])}
+        else:
+            values = {v for name in names if (v := schema.value_of(name, facet))}
+        return len(values) >= 2
+
+    def apply_map_facet_filters(changed_facet: str | None = None):
+        """Refilter the map variable list from the facet dropdowns.
+
+        Dropdowns of facets that cannot differentiate the currently matching
+        variables are greyed out (e.g. Model after Group "lai" — no lai
+        variable carries a model token). A pick that makes the combination
+        impossible resets the stale facets, so the latest change wins.
+        """
         schema = state.get("map_facet_schema")
         if schema is None or not map_facet_row.visible:
             return
-        selection = {
-            facet: widget.value
-            for facet, widget in map_facet_selects.items()
-            if widget.value != "All"
-        }
-        filtered = schema.filter_names(selection)
-        variable_select.options = filtered
-        current = variable_select.value
-        if not filtered:
-            variable_select.value = None
-        elif current not in filtered:
-            variable_select.value = filtered[0]
+        nonlocal _map_facet_filter_busy
+        if _map_facet_filter_busy:
+            return
+        _map_facet_filter_busy = True
+        try:
+            def selected():
+                return {
+                    facet: widget.value
+                    for facet, widget in map_facet_selects.items()
+                    if widget.value != "All"
+                }
+
+            selection = selected()
+            filtered = schema.filter_names(selection)
+            if selection and not filtered:
+                # Contradictory picks: reset everything the user did not just
+                # change so the latest action still shows results.
+                for facet in list(map_facet_selects):
+                    if facet != changed_facet:
+                        map_facet_selects[facet].value = "All"
+                selection = selected()
+                filtered = schema.filter_names(selection)
+
+            variable_select.options = filtered
+            current = variable_select.value
+            if not filtered:
+                variable_select.value = None
+            elif current not in filtered:
+                variable_select.value = filtered[0]
+
+            for facet, widget in map_facet_selects.items():
+                widget.disabled = not (
+                    facet == changed_facet
+                    or widget.value != "All"
+                    or _facet_relevant(schema, facet, filtered)
+                )
+        finally:
+            _map_facet_filter_busy = False
 
     def rebuild_map_facets(split_dir: str | None):
         """(Re)build the facet filter row for a split (map variables)."""
         names = get_variable_names(config, split_dir) if split_dir else []
-        schema = FacetSchema(names, facet_vocab) if facet_vocab else None
+        schema = (
+            FacetSchema(names, facet_vocab, strict=facet_strict)
+            if facet_vocab else None)
         state["map_facet_schema"] = schema
         map_facet_selects.clear()
         if schema is None or not schema.active():
@@ -1223,7 +1271,10 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
                 value="All",
                 width=150,
             )
-            widget.param.watch(lambda event: apply_map_facet_filters(), "value")
+            widget.param.watch(
+                lambda event, f=facet: apply_map_facet_filters(changed_facet=f),
+                "value",
+            )
             map_facet_selects[facet] = widget
             widgets.append(widget)
         map_facet_row.objects = widgets
@@ -1312,7 +1363,9 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
         if split_select.value
         else []
     )
-    ts_facet_schema = FacetSchema(ts_variables, facet_vocab) if facet_vocab else None
+    ts_facet_schema = (
+        FacetSchema(ts_variables, facet_vocab, strict=facet_strict)
+        if facet_vocab else None)
 
     # Create editor with callback to regenerate plot on config change
     var_spec_editor = VarSpecEditor(

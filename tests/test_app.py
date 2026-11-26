@@ -399,6 +399,62 @@ class TestVariableFacets:
         assert variable.options == ["prediction_tree"]
         assert variable.value == "prediction_tree"
 
+    def test_irrelevant_map_facets_greyed(self, faceted_config):
+        """Dropdowns whose facet cannot matter anymore are disabled."""
+        from dataviewer_joseph.app import create_app as _create_app
+
+        app = _create_app(faceted_config)
+        group = _find(app, pn.widgets.Select, label="Group")
+        scale = _find(app, pn.widgets.Select, label="Scale")
+        model = _find(app, pn.widgets.Select, label="Model")
+        metric = _find(app, pn.widgets.Select, label="Metric")
+        variable = _find(app, pn.widgets.Select, label="Variable")
+
+        assert not any(w.disabled for w in (group, scale, model, metric))
+
+        group.value = "lai"
+        # No lai variable carries a model token: Model is greyed out.
+        assert model.disabled is True
+        # Year/month still differ between the lai variables.
+        assert scale.disabled is False
+        # Only "deviation" remains among the lai variables: Metric is
+        # greyed out too.
+        assert metric.disabled is True
+
+        scale.value = "month"
+        # One variable left: only the active picks stay enabled.
+        assert model.disabled is True
+        assert metric.disabled is True
+        assert variable.options == ["lai_deviation_month"]
+
+        group.value = "All"
+        scale.value = "All"
+        assert model.disabled is False
+        assert metric.disabled is False
+        assert scale.disabled is False
+
+    def test_contradictory_pick_resets_stale_facets(self, faceted_config):
+        """An impossible combination drops the stale picks."""
+        from dataviewer_joseph.app import create_app as _create_app
+
+        app = _create_app(faceted_config)
+        model = _find(app, pn.widgets.Select, label="Model")
+        group = _find(app, pn.widgets.Select, label="Group")
+        variable = _find(app, pn.widgets.Select, label="Variable")
+
+        model.value = "tree"
+        assert variable.options == ["prediction_tree"]
+
+        # group=lai + model=tree matches nothing: the stale model pick is
+        # reset so the latest change (group) still applies.
+        group.value = "lai"
+        assert model.value == "All"
+        assert model.disabled is True
+        assert set(variable.options) == {
+            "lai_deviation_month",
+            "lai_deviation_year",
+        }
+
     def test_ts_editor_chain_selectors(self, faceted_config):
         """The timeseries editor still offers per-variable facet chains."""
         from dataviewer_joseph.app import create_app as _create_app

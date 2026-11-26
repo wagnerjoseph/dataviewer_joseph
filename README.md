@@ -255,14 +255,20 @@ When vocabulary tokens appear in the variable names:
   auto-derived "metric" facet for any leftover token) narrow the Variable list.
   They are interchangeable — pick any combination in any order, no hierarchy.
   If the filters fully determine one variable it is selected automatically.
+  Dropdowns that cannot matter for the current picks are greyed out (e.g. the
+  Model selector after picking Group "lai", when no lai variable has a model
+  token); an impossible combination resets the stale picks instead of showing
+  an empty list.
 - **Timeseries config** (the floating Config panel): inside each timeseries
   variable row the single flat dropdown is replaced by one small selector per
-  facet (group, scale, model, metric — in the order of `facet_vocab`, plus an
-  "Other" picker for columns outside the scheme, e.g. `backscatter40`). Every
-  selector has "All"; the row's variable applies automatically as soon as the
-  combination leaves exactly one column ("n variables match — pick more" /
-  "No variable matches" notes guide you). Saved var configs populate the
-  selectors from the stored variable names, so nothing is lost on import.
+  facet the variable actually carries (group, scale, model, metric — in the
+  order of `facet_vocab`). A row never shows dead dropdowns: `bias_ridge`
+  gets `model` + `metric` but no `group`; columns outside the scheme (e.g.
+  `backscatter40`) get a single "Other" picker. Every selector has "All"; the
+  row's variable applies automatically as soon as the combination leaves
+  exactly one column ("n variables match — pick more" / "No variable matches"
+  notes guide you). Saved var configs populate the selectors from the stored
+  variable names, so nothing is lost on import.
 
 Without `facet_vocab` (or when no name matches it) the app shows the plain flat
 lists exactly as before.

@@ -43,6 +43,7 @@ from .plotting import (
     create_map_data_table,
     find_nearest_location,
     plot_location_timeseries,
+    plot_timeseries_interactive,
     render_additional_data,
     web_mercator_to_latlon,
 )
@@ -85,6 +86,18 @@ def _match_map_aspect(plot: Any, element: Any) -> None:
         plot.state.match_aspect = True
     except Exception:
         pass
+
+
+def _timeseries_figure_height(var_specs) -> int:
+    """Panel figure height (px) that fits the panel count without scrolling.
+
+    Scales down per-panel height as more panels are added, clamped
+    to reasonable bounds.
+    """
+    n_panels = max(1, sum(1 for s in var_specs or [] if not s.get("add_to")))
+    if n_panels == 1:
+        return 460
+    return max(200, min(320, 700 // n_panels))
 
 
 def _valid_timeseries_specs(specs, data):
@@ -414,20 +427,49 @@ class DownloadHandler:
             self.loading_indicator.value = False
 
     def _generate_timeseries_download(self):
-        """Generate timeseries file content for download."""
-        fig = self.state.get("current_timeseries_fig")
-        if fig is None:
+        """Generate timeseries file content for download.
+
+        The matplotlib figure is built on demand (from the cached timeseries
+        data and the editor's current var_specs) so the interactive chart on
+        screen stays fast.
+        """
+        ts_data = self.state.get("ts_data")
+        location_id = self.state.get("ts_location_id")
+        if ts_data is None or location_id is None:
             self._show_error("No timeseries plot available")
             return None
 
         self.error_pane.visible = False
 
         try:
+            var_spec_editor = self.state.get("var_spec_editor")
+            var_specs = var_spec_editor.to_var_specs() if var_spec_editor else None
+            if var_specs:
+                var_specs = _valid_timeseries_specs(var_specs, ts_data)
+
+            from matplotlib import pyplot as plt
+
+            figs = plot_location_timeseries(
+                data=ts_data,
+                location_ids=[location_id],
+                var_specs=var_specs,
+                time_col="time",
+                location_id_col=self.config.id_column,
+                figsize=(10, 5),
+                font_scale=1.0,
+                show_plot=False,
+                master_lookup=str(self.config.lookup_path),
+            )
+            if not figs:
+                self._show_error("No timeseries plot available")
+                return None
+            fig = figs[0]
+
             buf = BytesIO()
             fig.savefig(buf, format="png", dpi=300, bbox_inches="tight")
+            plt.close(fig)
 
             timestamp = pd.Timestamp.now().strftime("%Y%m%d_%H%M%S")
-            location_id = self.state.get("selected_location_id", "unknown")
             filename = f"timeseries_location_{location_id}_{timestamp}.png"
 
             self.download_timeseries_button.filename = filename
@@ -536,8 +578,12 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
         "ts_tile_id": None,
         "var_spec_editor": None,
         "additional_data": None,
-        "current_timeseries_fig": None,
+        "timeseries_x_window": None,
     }
+
+    def remember_timeseries_x_window(start, end):
+        """Remember the timeseries zoom window (kept across location switches)."""
+        state["timeseries_x_window"] = (start, end)
 
     # =============================================================================
     # WIDGETS
@@ -637,20 +683,23 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
 
     timeseries_pane = pn.Column(
         pn.pane.Markdown("**Click a location on the map to view timeseries**"),
-        sizing_mode="stretch_both",
+        sizing_mode="stretch_width",
+        min_height=280,
+        styles={"max-height": "72vh", "overflow-y": "auto"},
     )
-    timeseries_pane.min_height = 280
 
     map_data_table_pane = pn.Column(
-        sizing_mode="stretch_both",
+        sizing_mode="stretch_width",
+        height=330,
         margin=0,
-        styles={"padding": "0"},
+        styles={"padding": "0", "overflow-y": "auto"},
     )
 
     additional_data_pane = pn.Column(
-        sizing_mode="stretch_both",
+        sizing_mode="stretch_width",
+        height=330,
         margin=0,
-        styles={"padding": "0"},
+        styles={"padding": "0", "overflow-y": "auto"},
     )
 
     info_pane = pn.pane.Markdown(
@@ -722,29 +771,23 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
                 if var_specs:
                     var_specs = _valid_timeseries_specs(var_specs, ts_data)
 
-                # Plot timeseries using plotting_joseph
-                figs = plot_location_timeseries(
+                # Plot timeseries as an interactive Bokeh chart
+                ts_plot = plot_timeseries_interactive(
                     data=ts_data,
                     location_ids=[location_id],
                     var_specs=var_specs,
                     time_col="time",
                     location_id_col=config.id_column,
-                    figsize=(10, 5),
-                    font_scale=1.0,
-                    show_plot=False,
-                    master_lookup=str(config.lookup_path),
+                    figure_height=_timeseries_figure_height(var_specs),
+                    x_range=state.get("timeseries_x_window"),
+                    on_x_zoom=remember_timeseries_x_window,
                 )
 
-                if figs and len(figs) > 0:
-                    timeseries_plot = pn.pane.Matplotlib(
-                        figs[0],
-                        tight=True,
-                        sizing_mode="stretch_width",
-                    )
-                    timeseries_pane.clear()
-                    timeseries_pane.append(timeseries_plot)
-                    state["current_timeseries_fig"] = figs[0]
-                    download_timeseries_button.disabled = False
+                timeseries_pane.clear()
+                timeseries_pane.append(pn.pane.Bokeh(
+                    ts_plot, sizing_mode="stretch_width"
+                ))
+                download_timeseries_button.disabled = False
 
                 if (
                     map_data_for_location is not None
@@ -772,7 +815,6 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
                         pn.pane.Markdown("Select a location to view additional data")
                     )
             else:
-                state["current_timeseries_fig"] = None
                 download_timeseries_button.disabled = True
                 timeseries_pane.clear()
                 timeseries_pane.append(
@@ -793,7 +835,6 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
             import traceback
 
             logger.error(f"Error loading location data: {e}\n{traceback.format_exc()}")
-            state["current_timeseries_fig"] = None
             download_timeseries_button.disabled = True
             error_msg = f"Error: {e!s}"
             timeseries_pane.clear()
@@ -839,27 +880,22 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
         if var_specs:
             var_specs = _valid_timeseries_specs(var_specs, ts_data)
 
-        # Plot timeseries using plotting_joseph
-        figs = plot_location_timeseries(
+        # Re-plot the timeseries as an interactive Bokeh chart
+        ts_plot = plot_timeseries_interactive(
             data=ts_data,
             location_ids=[location_id],
             var_specs=var_specs,
             time_col="time",
             location_id_col=config.id_column,
-            figsize=(10, 5),
-            font_scale=1.0,
-            show_plot=False,
-            master_lookup=str(config.lookup_path),
+            figure_height=_timeseries_figure_height(var_specs),
+            x_range=state.get("timeseries_x_window"),
+            on_x_zoom=remember_timeseries_x_window,
         )
 
-        if figs and len(figs) > 0:
-            timeseries_plot = pn.pane.Matplotlib(
-                figs[0],
-                tight=True,
-                sizing_mode="stretch_width",
-            )
-            timeseries_pane.clear()
-            timeseries_pane.append(timeseries_plot)
+        timeseries_pane.clear()
+        timeseries_pane.append(pn.pane.Bokeh(
+            ts_plot, sizing_mode="stretch_width"
+        ))
 
     def _update_map_zoom(extent):
         """Record the newest live extent (drives the map download)."""
@@ -896,7 +932,6 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
         finally:
             state["updating_location_input"] = False
 
-        state["current_timeseries_fig"] = None
         download_timeseries_button.disabled = True
 
         info_pane.object = "**Status:** Ready - Select a location to view details"
@@ -1477,7 +1512,8 @@ def create_app(config: DataConfig, var_specs: list[dict] | None = None) -> pn.Co
     bottom_row = pn.Row(
         map_data_table_pane,
         additional_data_pane,
-        sizing_mode="stretch_both",
+        sizing_mode="stretch_width",
+        height=340,
         margin=0,
     )
 

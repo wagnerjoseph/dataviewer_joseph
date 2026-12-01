@@ -19,6 +19,7 @@ from .renderers import (
     suggest_renderer,
 )
 from .timeseries import plot_location_timeseries
+from .timeseries_interactive import plot_timeseries_interactive
 
 __all__ = [
     "RENDERERS",
@@ -28,6 +29,7 @@ __all__ = [
     "get_renderer",
     "haversine_km",
     "plot_location_timeseries",
+    "plot_timeseries_interactive",
     "render_additional_data",
     "render_bar",
     "render_box",

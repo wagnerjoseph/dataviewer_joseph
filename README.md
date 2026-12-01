@@ -6,7 +6,10 @@ Interactive geospatial timeseries data viewer. It plots your Earth-observation d
 
 - **Interactive Map**: GeoViews map with clickable points and location highlighting.
   Clicks are snapped to the nearest location (within 50 km by default).
-- **Timeseries Visualization**: Multi-panel timeseries, configurable interactively without code
+- **Timeseries Visualization**: Multi-panel timeseries, configurable interactively without code.
+  The chart is fully interactive — wheel/box zoom, drag/pan, reset and hover
+  tooltips — with all panels sharing one time axis, so zooming one panel zooms
+  them all. The **Download Timeseries** button still renders the matplotlib PNG.
 - **Map Data Table**: All variable values for the selected location in one table
 - **Additional Data Viewer**: Per-location attributes with auto-selected rendering
 - **Auto-Discovery**: Automatically finds splits, variables, and locations from your data
@@ -294,6 +297,18 @@ uv run python scripts/run_app.py --data /tmp/dataviewer_faceted --show
 `dataviewer_meta.json` next to the data, so plain `DataConfig(root)` — including
 the `run_app.py` command — enables the grouping automatically.
 (`examples/03_faceted_variables.py` is the same in script form.)
+
+### Interactive timeseries chart
+
+The timeseries shown in the app is rendered as an interactive Bokeh chart
+instead of a static image. **Zoom** with the mouse wheel or the box-zoom tool,
+**drag/pan** with the pan tool, hover for exact time/value tooltips and press
+**Reset** (or double-click) to go back — all panels of a location share one
+time axis so a zoom anywhere zooms everywhere. Every configuration option
+(second y-axis, aligned zero point, correlation, thresholds, seasons,
+transforms, colors, line styles) applies to the interactive chart too; the
+**Download Timeseries** button renders the classic matplotlib PNG (e.g. for
+papers) from the exact same settings on click.
 
 ### Reusing a timeseries var config
 

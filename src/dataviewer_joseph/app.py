@@ -100,6 +100,25 @@ def _timeseries_figure_height(var_specs) -> int:
     return max(200, min(320, 700 // n_panels))
 
 
+def _timeseries_data_window(ts_data: pd.DataFrame, x_window) -> pd.DataFrame:
+    """Slice timeseries data to the zoomed time window (for the download).
+
+    The interactive chart remembers the current zoom (``timeseries_x_window``);
+    the PNG download should only cover that window. Data outside the window is
+    dropped; if the window misses the data entirely the full series is kept.
+    """
+    if x_window is None:
+        return ts_data
+    try:
+        start, end = pd.Timestamp(x_window[0]), pd.Timestamp(x_window[1])
+    except Exception:
+        return ts_data
+    windowed = ts_data[
+        (ts_data["time"] >= start) & (ts_data["time"] <= end)
+    ]
+    return windowed if not windowed.empty else ts_data
+
+
 def _valid_timeseries_specs(specs, data):
     """Keep var_specs whose columns exist in ``data`` (splits differ).
 
@@ -444,13 +463,18 @@ class DownloadHandler:
         try:
             var_spec_editor = self.state.get("var_spec_editor")
             var_specs = var_spec_editor.to_var_specs() if var_spec_editor else None
+
+            # Only render the currently zoomed time window, like the view.
+            plot_data = _timeseries_data_window(
+                ts_data, self.state.get("timeseries_x_window")
+            )
             if var_specs:
-                var_specs = _valid_timeseries_specs(var_specs, ts_data)
+                var_specs = _valid_timeseries_specs(var_specs, plot_data)
 
             from matplotlib import pyplot as plt
 
             figs = plot_location_timeseries(
-                data=ts_data,
+                data=plot_data,
                 location_ids=[location_id],
                 var_specs=var_specs,
                 time_col="time",

@@ -105,37 +105,30 @@ class VarSpecEditor(param.Parameterized):
             return False
 
     def _chain_facets(self) -> list[str]:
-        """Ordered facet names for a variable row (vocab order, metric last)."""
+        """Ordered facet names for a variable row (vocab order, metric last).
+
+        The ``variable`` facet is excluded: it lives in the row's variable
+        dropdown (the last pick), so the row is a narrowing wizard —
+        group → scale → model/track/metric → the matching variable names.
+        """
         schema = self.facet_schema
-        facets = list(getattr(schema, "active_facets")())
+        facets = [
+            f for f in getattr(schema, "active_facets")()
+            if f != "variable"
+        ]
         if getattr(schema, "unbound_names")():
             facets.append(_OTHER_FACET)
         return facets
 
     def _chain_facets_for(self, name: str | None) -> list[str]:
-        """Facets a single variable actually carries.
+        """Facets shown on a row: always the full selector chain.
 
-        A row only shows the dropdowns its variable uses: ``bias_ridge``
-        gets ``model`` + ``metric`` but no ``group``/``scale`` selectors.
-        Names outside the scheme get the ``Other`` picker only; pending
-        (unset/unknown) names get the full facet set so the row can be
-        steered towards any variable.
+        The dropdowns stay put while the name changes (the list of links
+        shrinks instead), so picking a variable never reshuffles the row.
         """
-        schema = self.facet_schema
-        if schema is None:
+        if self.facet_schema is None:
             return []
-        if name is None or name not in schema.names:
-            return self._chain_facets()
-        if name in schema.unbound_names():
-            return [_OTHER_FACET]
-        binding = schema.binding.get(name, {})
-        facets = [
-            f
-            for f in self._chain_facets()
-            if f in binding
-            or (f == "metric" and bool(schema.metric_tokens.get(name)))
-        ]
-        return facets or self._chain_facets()
+        return self._chain_facets()
 
     def _create_chain_widgets(self, widgets: dict) -> None:
         """Build the per-variable facet selector chain into ``widgets``."""
@@ -213,40 +206,85 @@ class VarSpecEditor(param.Parameterized):
     def _set_chain_status(self, widgets: dict, text: str) -> None:
         widgets.get("chain_status").object = text
 
-    def _resolve_chain(self, widgets: dict) -> None:
-        """Resolve the row's variable from the current facet combination.
-
-        Free picks: the combination applies as soon as exactly one column
-        matches (unfulfilled selections leave the resolved name untouched).
-        """
-        chain = widgets.get("chain")
-        if not chain:
-            return
-        other = chain.get(_OTHER_FACET)
-        selection = {
+    def _chain_selection(self, widgets: dict) -> dict:
+        """Current non-All facet picks from the row's chain selectors."""
+        chain = widgets.get("chain") or {}
+        return {
             facet: selector.value
             for facet, selector in chain.items()
             if facet != _OTHER_FACET and selector.value != "All"
         }
-        if other is not None and other.value != "All":
-            widgets["name"].value = other.value
-            self._set_chain_status(widgets, f"→ {other.value}")
+
+    def _sync_name_options(self, widgets: dict) -> None:
+        """Keep the row's variable dropdown in sync with the facet picks.
+
+        The name dropdown always lists *every* variable matching the current
+        facet combination (or all variables when nothing is picked), so the
+        user can open the dropdown and click through all possible ones. If the
+        current name is not part of the matches it moves to the first match
+        (the row stays consistent with the facet selection); otherwise the
+        user's choice is left alone.
+        """
+        chain = widgets.get("chain")
+        if not chain:
             return
-        try:
-            matches = self.facet_schema.filter_names(selection)
-        except Exception:
-            matches = []
-        if len(matches) == 1:
-            widgets["name"].value = matches[0]
-            self._set_chain_status(widgets, f"→ {matches[0]}")
-        elif len(matches) > 1:
-            current = widgets["name"].value
-            note = f"{len(matches)} variables match — pick more"
-            if current:
-                note += f" (current: {current})"
-            self._set_chain_status(widgets, note)
-        else:
-            self._set_chain_status(widgets, "No variable matches this combination")
+        schema = self.facet_schema
+        selection = self._chain_selection(widgets)
+        other = chain.get(_OTHER_FACET)
+        other_pick = other.value if other is not None and other.value != "All" else None
+
+        name_widget = widgets["name"]
+        if other_pick is not None:
+            name_widget.options = sorted(schema.unbound_names())
+            if name_widget.value != other_pick:
+                name_widget.value = other_pick
+            self._set_chain_status(widgets, f"→ {other_pick}")
+            return
+
+        if selection:
+            try:
+                matches = sorted(schema.filter_names(selection))
+            except Exception:
+                matches = []
+            if not matches:
+                # Impossible combination: keep the list usable (flat) but
+                # leave the name alone, the status explains the conflict.
+                if set(name_widget.options) != set(schema.names):
+                    name_widget.options = list(schema.names)
+                self._set_chain_status(
+                    widgets, "No variable matches this combination"
+                )
+                return
+            if len(matches) == 1:
+                if set(name_widget.options) != set(matches):
+                    name_widget.options = matches
+                if name_widget.value != matches[0]:
+                    name_widget.value = matches[0]
+                self._set_chain_status(widgets, f"→ {matches[0]}")
+                return
+            if set(name_widget.options) != set(matches):
+                name_widget.options = matches
+            if name_widget.value not in matches:
+                name_widget.value = matches[0]
+            self._set_chain_status(
+                widgets, f"{len(matches)} variables match — pick one above"
+            )
+            return
+
+        # No picks: offer the whole variable list.
+        if set(name_widget.options) != set(schema.names):
+            name_widget.options = list(schema.names)
+
+    def _resolve_chain(self, widgets: dict) -> None:
+        """Resolve the row's variable from the current facet combination.
+
+        The combination applies as soon as a single column matches; with
+        several matches the whole match list stays selectable in the row's
+        variable dropdown (see :meth:`_sync_name_options`).
+        """
+        if not widgets.get("chain"):
+            return
+        self._sync_name_options(widgets)
 
     def _sync_chain_from_name(self, widgets: dict) -> None:
         """Populate the chain selects from the row's current variable name."""
@@ -291,6 +329,9 @@ class VarSpecEditor(param.Parameterized):
             self._sync_chain_from_name(widgets)
         finally:
             widgets["_chain_busy"] = False
+        # The name may have a set of facet selectors differing from the chain
+        # the resolve step assumed; re-sync the variable dropdown's options.
+        self._resolve_chain(widgets)
 
     def _get_next_color(self, used_colors: set) -> str:
         """Get the next unused color from the palette."""
@@ -436,7 +477,12 @@ class VarSpecEditor(param.Parameterized):
         )
 
     def _selector_objects(self, widgets: dict) -> list:
-        """Panel objects of the row's variable picker (chain or dropdown)."""
+        """Panel objects of the row's variable picker (chain or dropdown).
+
+        In chain mode the row shows the variable dropdown (listing all
+        variables matching the current facet picks) in front of the per-facet
+        selectors, so the selected variable is always visible and re-clickable.
+        """
         chain = widgets.get("chain")
         if chain:
             return [
@@ -452,9 +498,10 @@ class VarSpecEditor(param.Parameterized):
     def _variable_selector_column(self, widgets: dict) -> pn.Column:
         """The variable picker of a row: facet chain or the plain dropdown.
 
-        With facet chains the total select width is computed from the number
-        of facets (each select is 120px wide plus margins), so the row never
-        overflows its container and cannot overlap widgets placed after it.
+        With facet chains the total select width is computed from the variable
+        dropdown plus the number of facets (each select is 120px wide plus
+        margins), so the row never overflows its container and cannot overlap
+        widgets placed after it.
         """
         chain = widgets.get("chain")
         if chain:
@@ -502,9 +549,15 @@ class VarSpecEditor(param.Parameterized):
         selector = widgets.get("_picker", self._variable_selector_column(widgets))
         meta = self._picker_meta_items(widgets, extra)
         if widgets.get("chain"):
+            # The variable dropdown lives on the meta line (with the rename
+            # label and color picker) so the facet chain keeps the top row.
             return pn.Column(
                 selector,
-                pn.Row(*meta, margin=(0, 0, 0, 5)),
+                pn.Row(
+                    widgets["name"],
+                    *meta,
+                    margin=(0, 0, 0, 5),
+                ),
                 margin=(5, 5, 0, 5),
                 sizing_mode="stretch_width",
             )

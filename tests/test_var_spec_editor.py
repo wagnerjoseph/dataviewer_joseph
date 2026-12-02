@@ -393,28 +393,29 @@ def _faceted_editor(**kwargs):
 class TestFacetChain:
     """Per-variable facet selector chain."""
 
-    def test_chain_only_relevant_facets(self):
-        """Rows only show the dropdowns their variable actually uses."""
+    def test_chain_covers_all_facets(self):
+        """Rows always show the full narrowing chain (group → … → name)."""
         editor = _faceted_editor()
         editor.add_subplot("bias_ridge")
         w = editor._subplots[0]["primary"]
-        # No group/scale tokens: no group/scale dropdowns.
-        assert list(w["chain"]) == ["model", "metric"]
+        # Every active facet of the dataset, unchanged by the row's variable.
+        assert list(w["chain"]) == ["group", "scale", "model", "metric", "other"]
         assert w["chain"]["model"].value == "ridge"  # synced from the name
 
     def test_chain_built_per_row(self):
         editor = _faceted_editor()
         editor.add_subplot()
         widgets = editor._subplots[0]["primary"]
-        # First unused variable is lai_deviation: group + metric only.
+        # Static chain regardless of the (first unused) variable.
         assert widgets.get("chain")
-        assert list(widgets["chain"]) == ["group", "metric"]
+        assert list(widgets["chain"]) == ["group", "scale", "model", "metric", "other"]
+        assert widgets["chain"]["group"].value == "lai"  # synced from the name
 
     def test_resolve_on_single_match(self):
         editor = _faceted_editor()
         editor.add_subplot("lai_deviation")
         w = editor._subplots[0]["primary"]
-        assert list(w["chain"]) == ["group", "metric"]
+        assert list(w["chain"]) == ["group", "scale", "model", "metric", "other"]
         assert w["chain"]["group"].value == "lai"  # synced from the name
         # Free picks: narrow by group first, then metric.
         w["chain"]["metric"].value = "All"
@@ -422,22 +423,23 @@ class TestFacetChain:
         # Two candidates (lai_deviation, rho_bias_lai_year): stays unchanged.
         assert w["name"].value == "lai_deviation"
         w["chain"]["metric"].value = "rho"
-        # Exactly one left: the row applies it and the chain's scope grows
-        # to the facets the new variable carries (scale included).
+        # Exactly one left: the row applies it (the chain stays static).
         assert w["name"].value == "rho_bias_lai_year"
         assert "rho_bias_lai_year" in w["chain_status"].object
-        assert list(w["chain"]) == ["group", "scale", "metric"]
+        assert list(w["chain"]) == ["group", "scale", "model", "metric", "other"]
         assert w["chain"]["group"].value == "lai"
         assert w["chain"]["scale"].value == "year"
         # Synced from the new name: its first leftover token (sorted).
         assert w["chain"]["metric"].value == "bias"
-        assert w["_picker"].width == 3 * 124 + 6
+        # The selector column holds just the facet chain (the variable
+        # dropdown moved to the row's meta line).
+        assert w["_picker"].width == 5 * 124 + 6
 
     def test_model_only_pick_resolves(self):
         editor = _faceted_editor()
         editor.add_subplot("bias_linear")
         w = editor._subplots[0]["primary"]
-        assert list(w["chain"]) == ["model", "metric"]  # no group/scale
+        assert list(w["chain"]) == ["group", "scale", "model", "metric", "other"]
         w["chain"]["metric"].value = "All"
         w["chain"]["model"].value = "tree"
         assert w["name"].value == "prediction_tree"
@@ -453,17 +455,66 @@ class TestFacetChain:
         assert w["name"].value == "bias_linear"
         assert "No variable matches" in w["chain_status"].object
 
+    def test_variable_dropdown_lists_all_matches(self):
+        """The row's dropdown shows every variable matching the facet picks."""
+        editor = _faceted_editor()
+        editor.add_subplot("lai_deviation")
+        w = editor._subplots[0]["primary"]
+        # No facet picks: all names are selectable in the variable dropdown.
+        w["chain"]["metric"].value = "All"
+        w["chain"]["group"].value = "All"
+        assert set(w["name"].options) == set(TS_COLUMNS)
+        # group=lai narrows the list to the two lai candidates.
+        w["chain"]["group"].value = "lai"
+        assert set(w["name"].options) == {"lai_deviation", "rho_bias_lai_year"}
+        assert w["name"].value == "lai_deviation"  # still in the list: not moved
+        # The user can click the dropdown and pick the other candidate.
+        w["name"].value = "rho_bias_lai_year"
+        assert w["chain"]["group"].value == "lai"
+        assert w["chain"]["scale"].value == "year"
+
+    def test_scale_pick_keeps_year_variables_in_dropdown(self):
+        """scale=year offers all year variables and keeps them selectable."""
+        from dataviewer_joseph.facets import FacetSchema
+
+        names = [
+            "lai_deviation_year",
+            "lai_deviation_month",
+            "swvl1_deviation_year",
+            "swvl1_deviation_month",
+        ]
+        schema = FacetSchema(
+            names,
+            {"group": ["lai", "swvl1"], "scale": ["year", "month"]},
+        )
+        editor = VarSpecEditor(available_variables=names, facet_schema=schema)
+        editor.add_subplot("lai_deviation_year")
+        w = editor._subplots[0]["primary"]
+        w["chain"]["group"].value = "All"
+        w["chain"]["scale"].value = "year"
+        # Both year variables stay in the dropdown to click through.
+        assert set(w["name"].options) == {"lai_deviation_year", "swvl1_deviation_year"}
+        assert w["name"].value == "lai_deviation_year"
+        # Picking the final name finalizes the row (facets sync to it) ...
+        w["name"].value = "swvl1_deviation_year"
+        assert w["chain"]["group"].value == "swvl1"
+        assert set(w["name"].options) == {"swvl1_deviation_year"}
+        # ... and relaxing group again re-offers both year variables.
+        w["chain"]["group"].value = "All"
+        assert set(w["name"].options) == {"lai_deviation_year", "swvl1_deviation_year"}
+        assert w["name"].value == "swvl1_deviation_year"
+
     def test_other_facet_selects_unbound(self):
         editor = _faceted_editor()
         editor.from_var_specs([{"name": "backscatter40"}])
         w = editor._subplots[0]["primary"]
-        # Outside the scheme: the Other picker only.
-        assert list(w["chain"]) == ["other"]
+        # The Other picker is part of the static chain.
+        assert list(w["chain"]) == ["group", "scale", "model", "metric", "other"]
         assert w["chain"]["other"].value == "backscatter40"
-        # Resetting the sole picker falls back to a bound variable.
+        # Resetting it: no facet picks, so the whole list is offered again.
         w["chain"]["other"].value = "All"
-        assert w["name"].value == "lai_deviation"
-        assert list(w["chain"]) == ["group", "metric"]
+        assert w["name"].value == "backscatter40"
+        assert set(w["name"].options) == set(TS_COLUMNS)
 
     def test_spec_import_reconstructs_chain(self):
         editor = _faceted_editor()

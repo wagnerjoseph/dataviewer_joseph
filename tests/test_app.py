@@ -493,11 +493,13 @@ def test_var_spec_editor_picker_rows_fit(faceted_config):
             if not widgets.get("chain"):
                 continue
             selector = editor._variable_selector_column(widgets)
-            # One select per facet, sized to fit without overflowing.
+            # One select per facet (the variable dropdown is on the meta line).
             n = len(widgets["chain"])
             assert selector.width == pytest.approx(n * 124 + 6)
             select_widths = [sel.width for sel in widgets["chain"].values()]
             assert max(select_widths) * n + 8 <= selector.width
+            # The variable dropdown lives on the row's second line.
+            assert widgets["name"] is not None
 
             # With a chain the picker is a two-line Column (chain line on
             # top, color+label line below).
@@ -528,3 +530,80 @@ def _red_marker_pixels(fileobj: io.BytesIO) -> int:
     arr = np.asarray(img)
     red = (arr[:, :, 0] > 180) & (arr[:, :, 1] < 100) & (arr[:, :, 2] < 100)
     return int(red.sum())
+
+
+class TestTimeseriesDownloadWindow:
+    """The timeseries PNG download uses the zoomed time window."""
+
+    def _ts_button(self, app):
+        return _find(app, pn.widgets.FileDownload, name="Download Timeseries")
+
+    def _select_point(self, app, state, data_config):
+        tap = state["tap_stream"]
+        row = state["map_data"].iloc[0]
+        tap.event(
+            x=float(row[data_config.lon_col]), y=float(row[data_config.lat_col])
+        )
+        assert state["ts_data"] is not None
+
+    def test_download_zoomed_window_only(self, data_config, monkeypatch):
+        import matplotlib.pyplot as plt
+
+        import dataviewer_joseph.app as appmod
+
+        app = create_app(data_config)
+        state = app._dv_state
+        self._select_point(app, state, data_config)
+        ts_data = state["ts_data"]
+        tmin, tmax = ts_data["time"].min(), ts_data["time"].max()
+        span = tmax - tmin
+        start, end = tmin + span * 0.2, tmax - span * 0.2
+        state["timeseries_x_window"] = (start, end)
+
+        captured = {}
+
+        def spy(*args, **kwargs):
+            captured["data"] = kwargs.get("data")
+            return [plt.figure()]
+
+        monkeypatch.setattr(appmod, "plot_location_timeseries", spy)
+
+        out = self._ts_button(app).callback()
+        assert out is not None
+        assert captured["data"] is not None
+        assert captured["data"]["time"].min() >= start
+        assert captured["data"]["time"].max() <= end
+        assert len(captured["data"]) < len(ts_data)
+
+    def test_download_without_window_keeps_full_timeseries(
+        self, data_config, monkeypatch
+    ):
+        import matplotlib.pyplot as plt
+
+        import dataviewer_joseph.app as appmod
+
+        app = create_app(data_config)
+        state = app._dv_state
+        self._select_point(app, state, data_config)
+        ts_data = state["ts_data"]
+
+        captured = {}
+
+        def spy(*args, **kwargs):
+            captured["data"] = kwargs.get("data")
+            return [plt.figure()]
+
+        monkeypatch.setattr(appmod, "plot_location_timeseries", spy)
+
+        assert self._ts_button(app).callback() is not None
+        pd.testing.assert_frame_equal(captured["data"], ts_data)
+
+    def test_data_window_empty_window_falls_back_to_full(self):
+        from dataviewer_joseph.app import _timeseries_data_window
+
+        ts = pd.date_range("2020-01-01", periods=60, freq="ME")
+        df = pd.DataFrame({"time": ts, "location_id": 1, "lai": range(60)})
+        window = (pd.Timestamp("1990-01-01"), pd.Timestamp("1991-01-01"))
+        out = _timeseries_data_window(df, window)
+        pd.testing.assert_frame_equal(out, df)
+        assert _timeseries_data_window(df, None) is df
